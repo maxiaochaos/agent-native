@@ -564,8 +564,10 @@ export function createFetchToolEntry(
           let processedMode = "raw";
           let searchResultsTruncated = false;
           let searchSourceTruncated = false;
+          let markdownUnavailable = false;
           let fileContent = body;
           let fileContentType = contentType;
+          let savedContentFormat: "raw" | "markdown" | "text" | undefined;
           const search = parseWebContentSearchOptions(args.search);
           const hasSearch = hasWebContentSearch(search);
           const includeLinks =
@@ -595,6 +597,7 @@ export function createFetchToolEntry(
             });
             processedMode = processed.mode;
             searchSourceTruncated = processed.searchTruncated ?? false;
+            markdownUnavailable = processed.markdownUnavailable === true;
             displayBody = formatWebContentResult(processed);
 
             if (saveToFilePath && hasSearch && displayBody.length > maxChars) {
@@ -608,22 +611,33 @@ export function createFetchToolEntry(
                   "HTML extraction did not produce saved content",
                 );
               }
+              const actualSavedFormat =
+                processed.fullContentFormat ?? saveContentFormat;
+              const savingRawFallback = actualSavedFormat === "raw";
               fileContent = formatWebContentResult({
                 ...processed,
-                mode: saveContentFormat,
+                mode: actualSavedFormat,
                 content: processed.fullContent,
                 fullContent: undefined,
+                fullContentFormat: undefined,
                 matches: undefined,
                 totalMatches: undefined,
                 omittedMatches: undefined,
                 searchSource: undefined,
                 searchTruncated: undefined,
+                markdownUnavailable: undefined,
+                rawBodyFallback: savingRawFallback
+                  ? undefined
+                  : processed.rawBodyFallback,
                 truncated: false,
               });
+              savedContentFormat = actualSavedFormat;
               fileContentType =
-                saveContentFormat === "markdown"
+                savedContentFormat === "markdown"
                   ? "text/markdown"
-                  : "text/plain";
+                  : savedContentFormat === "text"
+                    ? "text/plain"
+                    : contentType;
             }
 
             if (
@@ -631,7 +645,8 @@ export function createFetchToolEntry(
               isHtmlContentType &&
               normalizedResponseMode !== "raw" &&
               processed.truncated &&
-              processed.contentLength !== undefined
+              processed.contentLength !== undefined &&
+              !processed.rawBodyFallback
             ) {
               displayBody += `\n\nFull extracted content: ${processed.contentLength} characters. Retry with saveToFile (up to ${MAX_WEB_REQUEST_HTML_BYTES} bytes), then use workspace-files grep or read with offsets.`;
             }
@@ -673,7 +688,10 @@ export function createFetchToolEntry(
                   { errorCode: httpErrorCode ?? "web_request_save_failed" },
                 );
               }
-              const savedFormat = saveContentFormat ?? "raw";
+              const savedFormat =
+                (saveContentFormat && savedContentFormat) ||
+                saveContentFormat ||
+                "raw";
               let meta: Awaited<ReturnType<typeof writeWorkspaceFile>>;
               try {
                 meta = await writeWorkspaceFile(
@@ -709,6 +727,7 @@ export function createFetchToolEntry(
                 contentType,
                 savedFormat,
                 responseMode: processedMode,
+                ...(markdownUnavailable ? { markdownUnavailable: true } : {}),
                 ...(hasSearch
                   ? {
                       searchResults: displayBody,
